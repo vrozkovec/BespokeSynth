@@ -393,6 +393,7 @@ target_sources(BespokeSynth PRIVATE
     IPulseReceiver.cpp
     IPulseReceiver.h
     IUIControl.cpp
+    ITouchListener.h
     IUIControl.h
     IVoiceParams.h
     InputChannel.cpp
@@ -921,6 +922,8 @@ target_sources(BespokeSynth PRIVATE
     WaveformViewer.h
     Waveshaper.cpp
     Waveshaper.h
+    TouchInterfacePanel.cpp
+    TouchInterfacePanel.h
     WelcomeScreen.cpp
     WelcomeScreen.h
     WhiteKeys.cpp
@@ -988,7 +991,7 @@ if (BESPOKE_IOS)
         BESPOKE_IOS=1
         BESPOKE_MOBILE=1 # phone/tablet behavior shared with android: touch navigation, full screen window, etc
         )
-    target_sources(BespokeSynth PRIVATE IOSAudioSession.h IOSAudioSession.mm IOSDocuments.h IOSDocuments.mm IOSDiagnostics.h IOSDiagnostics.mm IOSPointerInput.h IOSPointerInput.mm IOSPluginViewHost.h IOSPluginViewHost.mm IOSAUParameterEvents.h IOSAUParameterEvents.mm)
+    target_sources(BespokeSynth PRIVATE IOSAudioSession.h IOSAudioSession.mm IOSDocuments.h IOSDocuments.mm IOSDiagnostics.h IOSDiagnostics.mm IOSPointerInput.h IOSPointerInput.mm IOSSystemGestures.h IOSSystemGestures.mm IOSPluginViewHost.h IOSPluginViewHost.mm IOSAUParameterEvents.h IOSAUParameterEvents.mm IOSAUMidiOutput.h IOSAUMidiOutput.mm)
     # the asio bundled with Link reads uninitialized memory in thread_info_base's constructor. recent clang treats that
     # as unreachable when optimizing and deletes io_context::run()'s event loop, so Link silently never starts discovery
     set_source_files_properties(AbletonLink.cpp PROPERTIES COMPILE_OPTIONS "-ftrivial-auto-var-init=zero")

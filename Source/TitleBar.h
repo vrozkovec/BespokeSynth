@@ -169,6 +169,8 @@ public:
    void SetModuleFactory(ModuleFactory* factory) { mSpawnLists.SetModuleFactory(factory); }
    void ListLayouts();
    void ManagePlugins();
+   bool IsManagePluginsItem(const ModuleFactory::Spawnable& spawnable) const; //the plugins list's "manage plugins..." entry, which isn't a module
+   void RefreshSpawnList(DropdownList* list); //for lists whose contents can change while running
    const std::vector<SpawnList*>& GetSpawnLists() const { return mSpawnLists.GetDropdowns(); }
    void DisplayTemporaryMessage(std::string message);
 
@@ -206,7 +208,7 @@ private:
    DropdownList* mLoadLayoutDropdown{ nullptr };
    ClickButton* mDisplayHelpButton{ nullptr };
    ClickButton* mSpawnButton{ nullptr }; //replaces the spawn dropdowns in touch input mode
-   RadioButton* mTouchModeSelector{ nullptr }; //click, pan/zoom, or repatch, in touch input mode
+   RadioButton* mTouchModeSelector{ nullptr }; //click, pan/zoom, repatch, or interface, in touch input mode
    ClickButton* mDeleteButton{ nullptr }; //deletes group-selected modules, in touch input mode
    TouchInteractionMode mTouchMode{ TouchInteractionMode::Click };
    int mLoadLayoutIndex{ -1 };
