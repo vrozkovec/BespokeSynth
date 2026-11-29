@@ -357,6 +357,16 @@ void PatchCableSource::Render()
             }
          }
 
+         if (PatchCable::sActivePatchCable != nullptr && VectorContains(PatchCable::sActivePatchCable, mPatchCables))
+         {
+            ofPushStyle();
+            ofSetColor(ofColor::white);
+            ofSetLineWidth(1);
+            ofNoFill();
+            ofCircle(cableX, cableY, PatchCableSourceRadius());
+            ofPopStyle();
+         }
+
          if (mType == kConnectionType_Grid)
          {
             ofPushStyle();
@@ -792,7 +802,11 @@ void PatchCableSource::LoadState(FileStreamIn& in)
 
       if (!doDummyLoad)
       {
-         IClickable* target = TheSynth->FindModule(path, false);
+         //while duplicating, connections to the modules being duplicated go to their copies
+         //(paths saved inside a prefab are relative to it and already resolve into the copy; full paths that name an original get redirected here)
+         IClickable* target = TheSynth->FindTargetInDuplicate(path);
+         if (target == nullptr)
+            target = TheSynth->FindModule(path, false);
          if (target == nullptr)
          {
             try
@@ -804,12 +818,11 @@ void PatchCableSource::LoadState(FileStreamIn& in)
             }
          }
 
-         if (TheSynth->IsDuplicatingModule() && mType == kConnectionType_Modulator)
-            target = nullptr; //TODO(Ryan) make it so that when you're duplicating a group, modulators preserve connections to the new copies of controls within that group
+         if (TheSynth->IsDuplicatingModule() && mType == kConnectionType_Modulator && !TheSynth->IsInDuplicate(target))
+            continue; //a control can only have one modulator, so leave connections outside the copies with the originals
 
          mPatchCables.push_back(new PatchCable(this));
-         assert(i == (int)mPatchCables.size() - 1);
-         SetPatchCableTarget(mPatchCables[i], target, false);
+         SetPatchCableTarget(mPatchCables.back(), target, false);
       }
    }
 
