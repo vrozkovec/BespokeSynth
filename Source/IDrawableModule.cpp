@@ -731,7 +731,19 @@ void IDrawableModule::OnClicked(float x, float y, bool right)
       }
       else if (x < GetMinimizedWidth() && CanMinimize())
       {
-         mWasMinimizeAreaClicked = true;
+         //require a double-click to toggle minimized
+         const double kDoubleClickMs = 300;
+         const float kMaxDistance = 4;
+         if (gTime - mLastMinimizeAreaClickTime < kDoubleClickMs && mLastMinimizeAreaClickPos.distanceSquared(ofVec2f(x, y)) < kMaxDistance * kMaxDistance)
+         {
+            mWasMinimizeAreaClicked = true;
+            mLastMinimizeAreaClickTime = -9999;
+         }
+         else
+         {
+            mLastMinimizeAreaClickTime = gTime;
+            mLastMinimizeAreaClickPos.set(x, y);
+         }
          return;
       }
       else if (!Minimized() && IsSaveable())
@@ -772,14 +784,16 @@ void IDrawableModule::OnClicked(float x, float y, bool right)
    TheSynth->MoveToFront(this);
 }
 
-bool IDrawableModule::MouseMoved(float x, float y)
+bool IDrawableModule::IsInResizeCorner(float x, float y)
 {
    float w, h;
    GetModuleDimensions(w, h);
-   if (mShowing && !Minimized() && IsResizable() && x > w - sResizeCornerSize && y > h - sResizeCornerSize && x <= w && y <= h)
-      mHoveringOverResizeHandle = true;
-   else
-      mHoveringOverResizeHandle = false;
+   return mShowing && !Minimized() && IsResizable() && x > w - sResizeCornerSize && y > h - sResizeCornerSize && x <= w && y <= h;
+}
+
+bool IDrawableModule::MouseMoved(float x, float y)
+{
+   mHoveringOverResizeHandle = IsInResizeCorner(x, y);
 
    if (!mShowing)
       return false;

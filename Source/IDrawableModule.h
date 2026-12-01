@@ -168,7 +168,8 @@ public:
    ModuleContainer* GetOwningContainer() const { return mOwningContainer; }
    virtual ModuleContainer* GetContainer() { return nullptr; }
    void SetShouldDrawOutline(bool should) { mShouldDrawOutline = should; }
-   ofVec2f GetMinimumDimensions();
+   virtual ofVec2f GetMinimumDimensions();
+   bool IsInResizeCorner(float x, float y); //x and y are local to the module
    bool HasEnabledCheckbox() const { return mEnabledCheckbox != nullptr; }
    Checkbox* GetEnabledCheckbox() const { return mEnabledCheckbox; }
    void MarkAsDeleted() { mDeleted = true; }
@@ -277,6 +278,8 @@ private:
    bool mPinned{ false };
    ofVec2f mPinnedPosition{ 0, 0 };
    bool mWasMinimizeAreaClicked{ false };
+   double mLastMinimizeAreaClickTime{ -9999 };
+   ofVec2f mLastMinimizeAreaClickPos{ 0, 0 };
    float mMinimizeAnimation{ 0 };
    bool mUIControlsCreated{ false };
    bool mInitialized{ false };

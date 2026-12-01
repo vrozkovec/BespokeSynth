@@ -45,6 +45,7 @@
 using namespace juce::gl;
 
 #include "nanovg/nanovg.h"
+#include "Tooltip.h"
 #define NANOVG_GLES2_IMPLEMENTATION
 #include "nanovg/nanovg_gl.h"
 #include "nanovg/nanovg_gl_utils.h"
@@ -839,19 +840,23 @@ void ModularSynth::Draw()
       ofPopMatrix();
    }
 
-   std::string tooltip = "";
+   std::string tooltip;
    ModuleContainer* tooltipContainer = nullptr;
-   ofVec2f tooltipPos(FLT_MAX, FLT_MAX);
-   if (mNextDrawTooltip != "")
+   ofVec2f tooltipTextPos; //where the text starts, unless tooltipBoxPos is set
+   ofVec2f tooltipBoxPos(FLT_MAX, FLT_MAX); //top-left of the box
+   if (!mNextDrawTooltip.mText.empty())
    {
-      tooltip = mNextDrawTooltip;
-      tooltipContainer = &mModuleContainer;
+      tooltip = std::move(mNextDrawTooltip.mText);
+      tooltipContainer = mNextDrawTooltip.mContainer;
+      tooltipBoxPos = mNextDrawTooltip.mBoxPos;
+      tooltipTextPos.set(GetMouseX(tooltipContainer) + 25, GetMouseY(tooltipContainer) + 30); //used if no box position was requested
    }
    else if (HelpDisplay::sShowTooltips &&
 #if BESPOKE_MOBILE
             mShowTouchTooltips &&
 #endif
             !mHideTooltipsUntilMouseMove &&
+            !IsTouchInterfacePanelZoomed() &&
             !IUIControl::WasLastHoverSetManually() &&
             mGroupSelectContext == nullptr &&
             PatchCable::sActivePatchCable == nullptr &&
@@ -896,71 +901,46 @@ void ModularSynth::Draw()
 
          if (tooltipContainer != nullptr)
          {
-            tooltipPos.x = gHoveredModule->GetRect().getMaxX() + 10;
-            tooltipPos.y = GetMouseY(tooltipContainer) + 7;
+            tooltipTextPos.x = gHoveredModule->GetRect().getMaxX() + 10;
+            tooltipTextPos.y = GetMouseY(tooltipContainer) + 7;
          }
       }
       else if (hasValidHoveredControl && !gHoveredUIControl->IsMouseDown())
       {
          tooltip = helpDisplay->GetUIControlTooltip(gHoveredUIControl);
          tooltipContainer = gHoveredUIControl->GetModuleParent()->GetOwningContainer();
-         tooltipPos.x = gHoveredUIControl->GetRect().getMaxX() + 10;
-         tooltipPos.y = GetMouseY(tooltipContainer) + 18;
+         tooltipTextPos.x = gHoveredUIControl->GetRect().getMaxX() + 10;
+         tooltipTextPos.y = GetMouseY(tooltipContainer) + 18;
       }
    }
 
-   mNextDrawTooltip = "";
+   mNextDrawTooltip.mText.clear();
 
    if (tooltip != "" && tooltipContainer != nullptr)
    {
-      if (tooltipPos.x == FLT_MAX)
-      {
-         tooltipPos.x = GetMouseX(tooltipContainer) + 25;
-         tooltipPos.y = GetMouseY(tooltipContainer) + 30;
-      }
-
       ofPushMatrix();
       float scale = tooltipContainer->GetDrawScale();
       ofVec2f offset = tooltipContainer->GetDrawOffset();
       ofScale(scale, scale, scale);
       ofTranslate(offset.x, offset.y);
 
-      float maxWidth = 300;
+      const Tooltip::Layout layout = Tooltip::Measure(tooltip);
 
-      float fontSize = 13;
-      nvgFontFaceId(gNanoVG, gFont.GetFontHandle());
-      nvgFontSize(gNanoVG, fontSize);
-      float bounds[4];
-      nvgTextBoxBounds(gNanoVG, tooltipPos.x, tooltipPos.y, maxWidth, tooltip.c_str(), nullptr, bounds);
-      float padding = 3;
-      ofRectangle rect(bounds[0] - padding, bounds[1] - padding, bounds[2] - bounds[0] + padding * 2, bounds[3] - bounds[1] + padding * 2);
+      if (tooltipBoxPos.x == FLT_MAX)
+         tooltipBoxPos = tooltipTextPos - layout.mTextOffset;
 
       float minX = 5 - offset.x;
-      float maxX = ofGetWidth() / scale - rect.width - 5 - offset.x;
+      float maxX = ofGetWidth() / scale - layout.mSize.x - 5 - offset.x;
       float minY = 5 - offset.y;
-      float maxY = ofGetHeight() / scale - rect.height - 5 - offset.y;
+      float maxY = ofGetHeight() / scale - layout.mSize.y - 5 - offset.y;
 
-      float onscreenRectX = ofClamp(rect.x, minX, maxX);
-      if (onscreenRectX < rect.x)
-      {
-         tooltipPos.y += 20;
-         rect.y += 20;
-      }
-      float onscreenRectY = ofClamp(rect.y, minY, maxY);
+      float onscreenX = ofClamp(tooltipBoxPos.x, minX, maxX);
+      if (onscreenX < tooltipBoxPos.x) //pushed left, so move it down to get out from under the mouse
+         tooltipBoxPos.y += 20;
+      tooltipBoxPos.x = onscreenX;
+      tooltipBoxPos.y = ofClamp(tooltipBoxPos.y, minY, maxY);
 
-      float tooltipBackgroundAlpha = 180;
-
-      ofFill();
-      ofSetColor(50, 50, 50, tooltipBackgroundAlpha);
-      ofRect(onscreenRectX, onscreenRectY, rect.width, rect.height);
-
-      ofNoFill();
-      ofSetColor(255, 255, 255, tooltipBackgroundAlpha);
-      ofRect(onscreenRectX, onscreenRectY, rect.width, rect.height);
-
-      ofSetColor(255, 255, 255);
-      //DrawTextNormal(tooltip, x + 5, y + 12);
-      gFont.DrawStringWrap(tooltip, fontSize, tooltipPos.x + (onscreenRectX - rect.x), tooltipPos.y + (onscreenRectY - rect.y), maxWidth);
+      Tooltip::DrawBox(tooltip, tooltipBoxPos, layout);
 
       ofPopMatrix();
    }
@@ -1455,6 +1435,20 @@ float ModularSynth::GetMouseY(ModuleContainer* context, float rawY /*= FLT_MAX*/
    return GetScreenSpaceMouseY(context, rawY) / context->GetDrawScale() - context->GetDrawOffset().y;
 }
 
+void ModularSynth::SetNextDrawTooltip(std::string tooltip, ModuleContainer* container, ofVec2f boxPos)
+{
+   if (tooltip.empty())
+      return;
+   mNextDrawTooltip.mText = std::move(tooltip);
+   mNextDrawTooltip.mContainer = container != nullptr ? container : &mModuleContainer;
+   mNextDrawTooltip.mBoxPos = boxPos;
+}
+
+void ModularSynth::SetNextDrawTooltip(std::string tooltip, IDrawableModule* module, ofVec2f localBoxPos)
+{
+   SetNextDrawTooltip(std::move(tooltip), module->GetOwningContainer(), module->GetPosition() + localBoxPos);
+}
+
 void ModularSynth::SetMousePosition(ModuleContainer* context, float x, float y)
 {
    x = (x + context->GetDrawOffset().x) * context->GetDrawScale() - UserPrefs.mouse_offset_x.Get() + mMainComponent->getScreenX();
@@ -1939,24 +1933,7 @@ void ModularSynth::MousePressed(int intX, int intY, int button, const juce::Mous
 
       for (auto cable : mPatchCables)
       {
-         bool checkCable = true;
-         if (clickedModule != nullptr) //if we clicked on a module
-         {
-            IDrawableModule* targetedModule = (cable->GetTarget() != nullptr) ? cable->GetTarget()->GetModuleParent() : nullptr;
-            if (targetedModule == nullptr || (clickedModule != targetedModule && clickedModule != targetedModule->GetParent())) //and it's not the module the cable is connected to, or its parent
-            {
-               if (clickedModule == GetTopModalFocusItem() || clickedModule->AlwaysOnTop() || //and the module is sorted above the source of the cable
-                   mModuleContainer.IsHigherThan(clickedModule, cable->GetOwningModule()))
-               {
-                  checkCable = false; //don't test this cable
-               }
-            }
-         }
-
-         bool cableClicked = false;
-         if (checkCable)
-            cableClicked = cable->TestClick(x, y, rightButton);
-         if (cableClicked)
+         if (!IsCableCoveredBy(cable, clickedModule) && cable->TestClick(x, y, rightButton))
             return;
       }
 
@@ -2055,19 +2032,41 @@ bool ModularSynth::TouchPressed(int touchId, float screenX, float screenY)
    if (GetTopModalFocusItem() != nullptr || mMoveModule != nullptr) //leave these to the usual mouse handling
       return false;
 
-   for (auto it = mTouchListeners.rbegin(); it != mTouchListeners.rend(); ++it)
+   if (!mGroupSelectedModules.empty()) //so that touches can drag the selection around, or tap away to deselect it
+      return false;
+
+   if (mQuickSpawn->IsShowing()) //tapping away dismisses it
+      return false;
+
+   IDrawableModule* module = GetModuleAtScreenPos(screenX, screenY); //only the topmost module gets a chance at it
+   ITouchListener* listener = dynamic_cast<ITouchListener*>(module);
+   if (listener == nullptr || !VectorContains(listener, mTouchListeners))
+      return false;
+
+   for (auto* cable : mPatchCables) //cables drawn over the module get grabbed instead, like they would with the mouse
    {
-      ITouchListener* listener = *it;
-      if (listener->WantsTouch(screenX, screenY))
-      {
-         mClaimedTouches[touchId] = listener;
-         IKeyboardFocusListener::ClearActiveKeyboardFocus(K(notifyListeners));
-         listener->TouchPressed(touchId, screenX, screenY);
-         return true;
-      }
+      ModuleContainer* cableContainer = cable->GetOwningModule()->GetOwningContainer();
+      if (!IsCableCoveredBy(cable, module) && cable->IsNear(GetMouseX(cableContainer, screenX), GetMouseY(cableContainer, screenY)))
+         return false;
    }
 
-   return false;
+   ModuleContainer* container = module->GetOwningContainer();
+   float containerX = GetMouseX(container, screenX);
+   float containerY = GetMouseY(container, screenY);
+   for (auto* source : module->GetPatchCableSources())
+   {
+      if (source->TestHover(containerX, containerY))
+         return false;
+   }
+
+   ofVec2f pos = ofVec2f(containerX, containerY) - module->GetPosition();
+   if (!listener->WantsTouch(pos.x, pos.y))
+      return false;
+
+   mClaimedTouches[touchId] = listener;
+   IKeyboardFocusListener::ClearActiveKeyboardFocus(K(notifyListeners));
+   listener->TouchPressed(touchId, pos.x, pos.y);
+   return true;
 }
 
 bool ModularSynth::TouchMoved(int touchId, float screenX, float screenY)
@@ -2077,8 +2076,30 @@ bool ModularSynth::TouchMoved(int touchId, float screenX, float screenY)
       return false;
 
    if (it->second != nullptr)
-      it->second->TouchMoved(touchId, screenX, screenY);
+   {
+      ofVec2f pos = ScreenToModuleLocal(dynamic_cast<IDrawableModule*>(it->second), screenX, screenY);
+      it->second->TouchMoved(touchId, pos.x, pos.y);
+   }
    return true;
+}
+
+ofVec2f ModularSynth::ScreenToModuleLocal(IDrawableModule* module, float screenX, float screenY)
+{
+   ModuleContainer* container = module->GetOwningContainer();
+   return ofVec2f(GetMouseX(container, screenX), GetMouseY(container, screenY)) - module->GetPosition();
+}
+
+//whether a press on module should go to it rather than to cable, because the module is drawn above the cable
+bool ModularSynth::IsCableCoveredBy(PatchCable* cable, IDrawableModule* module)
+{
+   if (module == nullptr)
+      return false;
+
+   IDrawableModule* targetedModule = (cable->GetTarget() != nullptr) ? cable->GetTarget()->GetModuleParent() : nullptr;
+   if (targetedModule != nullptr && (module == targetedModule || module == targetedModule->GetParent())) //cables are drawn over the modules they connect to
+      return false;
+
+   return module == GetTopModalFocusItem() || module->AlwaysOnTop() || mModuleContainer.IsHigherThan(module, cable->GetOwningModule());
 }
 
 bool ModularSynth::TouchReleased(int touchId)
@@ -2322,6 +2343,15 @@ IDrawableModule* ModularSynth::GetTopModalFocusItem() const
 bool ModularSynth::IsModalFocusItem(IDrawableModule* item) const
 {
    return std::find(mModalFocusItemStack.begin(), mModalFocusItemStack.end(), item) == mModalFocusItemStack.end();
+}
+
+IDrawableModule* ModularSynth::GetModuleAtScreenPos(float screenX, float screenY)
+{
+   IDrawableModule* uiLayerModule = mUILayerModuleContainer.GetModuleAt(GetMouseX(&mUILayerModuleContainer, screenX), GetMouseY(&mUILayerModuleContainer, screenY));
+   if (uiLayerModule)
+      return uiLayerModule;
+
+   return mModuleContainer.GetModuleAt(GetMouseX(&mModuleContainer, screenX), GetMouseY(&mModuleContainer, screenY));
 }
 
 IDrawableModule* ModularSynth::GetModuleAtCursor(int offsetX /*=0*/, int offsetY /*=0*/)

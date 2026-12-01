@@ -166,7 +166,7 @@ public:
    void PopModalFocusItem();
    IDrawableModule* GetTopModalFocusItem() const;
 
-   void AddTouchListener(ITouchListener* listener); //the most recently added listener gets the first chance to claim a touch
+   void AddTouchListener(ITouchListener* listener);
    void RemoveTouchListener(ITouchListener* listener);
    //these return true if the touch belongs to a listener, and shouldn't be handled any other way
    bool TouchPressed(int touchId, float screenX, float screenY);
@@ -177,7 +177,10 @@ public:
    bool IsModalFocusItem(IDrawableModule* item) const;
 
    void LogEvent(std::string event, LogEventType type);
-   void SetNextDrawTooltip(std::string tooltip) { mNextDrawTooltip = tooltip; }
+   //tooltips requested this way are drawn on top of everything at the end of this frame's Draw(), taking precedence over hover help.
+   //call them while drawing. boxPos is the top-left of the tooltip box.
+   void SetNextDrawTooltip(std::string tooltip, ModuleContainer* container = nullptr, ofVec2f boxPos = ofVec2f(FLT_MAX, FLT_MAX)); //FLT_MAX boxPos means near the mouse
+   void SetNextDrawTooltip(std::string tooltip, IDrawableModule* module, ofVec2f localBoxPos); //localBoxPos is relative to the module
 
    bool LoadLayoutFromFile(std::string jsonFile, bool makeDefaultLayout = true);
    bool LoadLayoutFromString(std::string jsonString);
@@ -239,7 +242,12 @@ public:
 
    void SetResizeModule(IDrawableModule* module) { mResizeModule = module; }
 
-   void SetGroupSelectContext(ModuleContainer* context) { mGroupSelectContext = context; }
+   void SetGroupSelectContext(ModuleContainer* context)
+   {
+      if (context != nullptr && IsTouchInterfacePanelZoomed()) //stay focused on the zoomed module
+         return;
+      mGroupSelectContext = context;
+   }
    bool IsGroupSelecting() const { return mGroupSelectContext != nullptr; }
 
    IDrawableModule* GetMoveModule() { return mMoveModule; }
@@ -259,6 +267,7 @@ public:
    bool ShouldDimModule(IDrawableModule* module);
    LocationZoomer* GetLocationZoomer() { return &mZoomer; }
    IDrawableModule* GetModuleAtCursor(int offsetX = 0, int offsetY = 0);
+   IDrawableModule* GetModuleAtScreenPos(float screenX, float screenY); //the topmost module, including the UI layer
    WelcomeScreen* GetWelcomeScreen() { return mWelcomeScreen; }
 
    void RegisterPatchCable(PatchCable* cable);
@@ -355,6 +364,8 @@ private:
    void ReconnectMidiDevices();
    void DrawConsole();
    void CheckClick(IDrawableModule* clickedModule, float x, float y, bool rightButton);
+   bool IsCableCoveredBy(PatchCable* cable, IDrawableModule* module);
+   ofVec2f ScreenToModuleLocal(IDrawableModule* module, float screenX, float screenY);
    void UpdateUserPrefsLayout();
    void LoadStatePopupImp();
    std::vector<IDrawableModule*> DuplicateModules(const std::vector<IDrawableModule*>& modules);
@@ -496,7 +507,13 @@ private:
    std::vector<std::pair<int, bool>> mQueuedKeyInput;
 
    ofVec2f mMousePos;
-   std::string mNextDrawTooltip;
+   struct TooltipRequest
+   {
+      std::string mText;
+      ModuleContainer* mContainer{ nullptr };
+      ofVec2f mBoxPos{ FLT_MAX, FLT_MAX }; //FLT_MAX means near the mouse
+   };
+   TooltipRequest mNextDrawTooltip;
    bool mHideTooltipsUntilMouseMove{ false };
 
    juce::AudioDeviceManager* mGlobalAudioDeviceManager{ nullptr };
