@@ -133,6 +133,34 @@ if(NOT BESPOKE_ENABLE_PYTHON)
 endif()
 bespoke_buildtime_version_info(BespokeSynth)
 
+# most of the time spent compiling each file is parsing the same standard library and JUCE headers, so precompile them
+option(BESPOKE_USE_PCH "Use a precompiled header for common standard library and JUCE headers" ON)
+if(BESPOKE_USE_PCH)
+    target_precompile_headers(BespokeSynth PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/BespokePCH.h>")
+
+    # JUCE's module sources set up config macros before including their own module header, so they can't have one
+    # included ahead of them. the same goes for files that have to define things before their first include.
+    get_property(bespokeJuceModules GLOBAL PROPERTY _juce_module_names)
+    foreach(module IN LISTS bespokeJuceModules)
+        get_target_property(moduleSources ${module} INTERFACE_JUCE_MODULE_SOURCES)
+        if(moduleSources)
+            set_source_files_properties(${moduleSources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+    endforeach()
+    file(GLOB bespokeObjCSources ${CMAKE_CURRENT_SOURCE_DIR}/*.mm) # the pch is c++, not objective-c++
+    set_source_files_properties(
+        ${bespokeObjCSources}
+        ScriptModule.cpp # these two redefine ssize_t before including python
+        ScriptStatus.cpp
+        AndroidSupport.cpp # defines JUCE_CORE_INCLUDE_JNI_HELPERS before including juce_core
+        # these include windows.h before JUCE. juce_core.h #undefs windows.h macros that clash with JUCE (like
+        # small), which only works if it comes after windows.h
+        OpenFrameworksPort.cpp
+        SpaceMouseControl.cpp
+        AbletonLink.cpp # built with -ftrivial-auto-var-init on iOS/android (see below), which has to match the pch
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+endif()
+
 if(MSVC)
     if(BESPOKE_WERROR)
         target_compile_options(BespokeSynth PRIVATE /WX)
@@ -926,6 +954,7 @@ target_sources(BespokeSynth PRIVATE
     Waveshaper.h
     TouchInterfacePanel.cpp
     TouchInterfacePanel.h
+    TouchSensing.h
     WelcomeScreen.cpp
     WelcomeScreen.h
     WhiteKeys.cpp
@@ -993,7 +1022,8 @@ if (BESPOKE_IOS)
         BESPOKE_IOS=1
         BESPOKE_MOBILE=1 # phone/tablet behavior shared with android: touch navigation, full screen window, etc
         )
-    target_sources(BespokeSynth PRIVATE IOSAudioSession.h IOSAudioSession.mm IOSDocuments.h IOSDocuments.mm IOSDiagnostics.h IOSDiagnostics.mm IOSPointerInput.h IOSPointerInput.mm IOSSystemGestures.h IOSSystemGestures.mm IOSPluginViewHost.h IOSPluginViewHost.mm IOSAUParameterEvents.h IOSAUParameterEvents.mm IOSAUMidiOutput.h IOSAUMidiOutput.mm)
+    target_sources(BespokeSynth PRIVATE IOSAudioSession.h IOSAudioSession.mm IOSDocuments.h IOSDocuments.mm IOSDiagnostics.h IOSDiagnostics.mm IOSPointerInput.h IOSPointerInput.mm IOSSystemGestures.h IOSSystemGestures.mm IOSPluginViewHost.h IOSPluginViewHost.mm IOSAUParameterEvents.h IOSAUParameterEvents.mm IOSAUMidiOutput.h IOSAUMidiOutput.mm IOSTouchSensing.mm)
+    target_link_libraries(BespokeSynth PRIVATE "-framework CoreMotion")
     # the asio bundled with Link reads uninitialized memory in thread_info_base's constructor. recent clang treats that
     # as unreachable when optimizing and deletes io_context::run()'s event loop, so Link silently never starts discovery
     set_source_files_properties(AbletonLink.cpp PROPERTIES COMPILE_OPTIONS "-ftrivial-auto-var-init=zero")

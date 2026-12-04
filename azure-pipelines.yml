@@ -6,6 +6,7 @@ trigger:
 variables:
   - group: mac-signing
   - group: libraries
+  - group: android-signing
 
 pr:
   - main
@@ -20,22 +21,28 @@ jobs:
         macOS-x64:
           imageName: 'macos-14'
           isMac: True
-          cmakeArguments: "-GXcode -D\"CMAKE_OSX_ARCHITECTURES='arm64;x86_64'\" -DBESPOKE_SIGN_AS='$(MAC_SIGNING_CERT)' -DBESPOKE_PYTHON_ROOT='/Library/Frameworks/Python.framework/Versions/3.10'"
+          cmakeArguments: "-GNinja -D\"CMAKE_OSX_ARCHITECTURES='arm64;x86_64'\" -DBESPOKE_PYTHON_ROOT='/Library/Frameworks/Python.framework/Versions/3.10'"
+          # only nightlies get the signing secrets. in PR builds this would be a literal $(MAC_SIGNING_CERT), which
+          # ends up in the generated build.ninja, and ninja refuses to load a file with a stray $
+          nightlyCmakeArguments: "-DBESPOKE_SIGN_AS='$(MAC_SIGNING_CERT)'"
           cmakeTarget: "BespokeSynth"
         windows-x64:
           imageName: 'windows-2025'
           isWindows: True
           cmakeArguments: "-A x64"
+          nightlyCmakeArguments: ""
           cmakeTarget: "BespokeSynth"
         code-formatting:
           imageName: 'ubuntu-22.04'
           isLinux: True
           cmakeArguments: ""
+          nightlyCmakeArguments: ""
           cmakeTarget: "code-quality-pipeline-checks"
         linux-x64:
           imageName: 'ubuntu-22.04'
           isLinux: True
           cmakeArguments: "-GNinja"
+          nightlyCmakeArguments: ""
           cmakeTarget: "BespokeSynth"
 
     pool:
@@ -121,17 +128,40 @@ jobs:
         condition: variables.isMac
         displayName: mac - install dependencies needed for distribution build
 
+      # the mac build is a universal binary (every file compiled for arm64 and x86_64) on a slow 3 core runner, so
+      # cache compiler output between runs with ccache. the top level CMakeLists.txt picks ccache up automatically
+      # when it's on the path. this needs a Makefile/Ninja generator, ccache doesn't work with Xcode projects.
+      - bash: |
+          set -e
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ninja ccache
+          echo "##vso[task.setvariable variable=CCACHE_DIR]$(Pipeline.Workspace)/ccache"
+          echo "##vso[task.setvariable variable=CCACHE_BASEDIR]$(Build.SourcesDirectory)"
+          echo "##vso[task.setvariable variable=CCACHE_MAXSIZE]5G"
+        condition: variables.isMac
+        displayName: mac - install ninja and ccache
+
+      # a cache entry can't be overwritten, so each build saves under its own commit's key and restores the newest
+      # entry for the same config. PR builds can restore from main's cache.
+      - task: Cache@2
+        inputs:
+          key: 'ccache | "$(Agent.OS)" | "$(imageName)" | "$(CMAKE_CONFIG)" | "$(Build.SourceVersion)"'
+          restoreKeys: |
+            ccache | "$(Agent.OS)" | "$(imageName)" | "$(CMAKE_CONFIG)"
+          path: $(Pipeline.Workspace)/ccache
+        condition: variables.isMac
+        displayName: mac - restore ccache
+
+      - bash: |
+          ccache --zero-stats
+          ccache --show-config | grep -E "cache_dir|base_dir|max_size"
+        condition: variables.isMac
+        displayName: mac - reset ccache stats
+
       - task: InstallAppleCertificate@2
         inputs:
           certSecureFile: 'bespoke_dev_id_app.p12'
           certPwd: '$(MAC_EXPORTED_CERT_PW)'
         condition: variables.isMac
-
-      - task: InstallAppleCertificate@2
-        inputs:
-          certSecureFile: 'bespoke_dev_id_inst.p12'
-          certPwd: '$(MAC_EXPORTED_CERT_PW)'
-        condition : variables.isMac
 
       - task: DownloadSecureFile@1
         name: extra_apis
@@ -152,8 +182,8 @@ jobs:
 
       - bash: |
           set -e
-          echo Building with BUILD_TYPE = $CMAKE_CONFIG and arguments = $(cmakeArguments)
-          cmake -Bbuild $(cmakeArguments) $(LIBRARY_PATHS) -DCMAKE_BUILD_TYPE=$CMAKE_CONFIG -DBESPOKE_PORTABLE=True -DBESPOKE_NIGHTLY=True
+          echo Building with BUILD_TYPE = $CMAKE_CONFIG and arguments = $(cmakeArguments) $(nightlyCmakeArguments)
+          cmake -Bbuild $(cmakeArguments) $(nightlyCmakeArguments) $(LIBRARY_PATHS) -DCMAKE_BUILD_TYPE=$CMAKE_CONFIG -DBESPOKE_PORTABLE=True -DBESPOKE_NIGHTLY=True
         displayName: all - configure with cmake for nightly
         condition: ne(variables['Build.Reason'], 'PullRequest')
 
@@ -171,11 +201,15 @@ jobs:
         displayName: mac - build with cmake
         condition: variables.isMac
         env:
-          MAC_INSTALLING_CERT: $(MAC_INSTALLING_CERT)
           MAC_SIGNING_1UPW: $(MAC_SIGNING_1UPW)
           MAC_SIGNING_CERT: $(MAC_SIGNING_CERT)
           MAC_SIGNING_ID: $(MAC_SIGNING_ID)
           MAC_SIGNING_TEAM: $(MAC_SIGNING_TEAM)
+
+      - bash: |
+          ccache --show-stats
+        condition: and(always(), variables.isMac)
+        displayName: mac - ccache stats
 
       - bash: |
           set -e
@@ -265,8 +299,148 @@ jobs:
 
 
 
+  # android is built by gradle (scripts/android), which drives the top level CMakeLists.txt with the NDK, so it
+  # doesn't fit the cmake matrix above
+  - job: BuildAndroid
+    timeoutInMinutes: 120
+    pool:
+      vmImage: 'ubuntu-22.04'
+
+    steps:
+      - checkout: self
+        fetchDepth: 5
+
+      - bash: |
+          git submodule update --init --recursive --depth 1
+        displayName: android - submodule init
+
+      # JUCE builds its juceaide helper for the host during configure, which needs the linux graphics headers
+      - bash: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y \
+              libfreetype6-dev \
+              libfontconfig1-dev \
+              libx11-dev \
+              libxrandr-dev \
+              libxinerama-dev \
+              libxcursor-dev \
+              libasound2-dev
+        displayName: android - run apt-get for host tools
+
+      # versions must match scripts/android/app/build.gradle
+      - bash: |
+          set -e
+          echo "##vso[task.setvariable variable=JAVA_HOME]$JAVA_HOME_17_X64"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "platforms;android-35" \
+              "ndk;27.2.12479018" \
+              "cmake;3.31.6" > /dev/null
+        displayName: android - install sdk packages
+
+      # nightlies are signed with the release key so they install over each other. the keystore is a secure file,
+      # and its alias and passwords are secret variables in the android-signing variable group
+      - task: DownloadSecureFile@1
+        name: android_keystore
+        inputs:
+          secureFile: bespoke-android-release.jks
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: android - download release keystore
+
+      - bash: |
+          set -e
+          cd scripts/android
+          ./gradlew --no-daemon --stacktrace assembleRelease -PbespokeNightly=false
+        condition: eq(variables['Build.Reason'], 'PullRequest')
+        displayName: android - build with gradle for PR
+
+      - bash: |
+          set -e
+          cd scripts/android
+          ./gradlew --no-daemon --stacktrace assembleRelease -PbespokeNightly=true
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: android - build with gradle for nightly
+        env:
+          BESPOKE_ANDROID_KEYSTORE: $(android_keystore.secureFilePath)
+          BESPOKE_ANDROID_KEYSTORE_PASSWORD: $(ANDROID_KEYSTORE_PASSWORD)
+          BESPOKE_ANDROID_KEY_ALIAS: $(ANDROID_KEY_ALIAS)
+          BESPOKE_ANDROID_KEY_PASSWORD: $(ANDROID_KEY_PASSWORD)
+
+      - bash: |
+          set -e
+          mkdir -p build/nightly
+          cp build/android/app/outputs/apk/release/app-release.apk build/nightly/BespokeSynth-Android.apk
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: android - copy android artifact
+
+      - task: PublishPipelineArtifact@0
+        inputs:
+          artifactName: 'INSTALLER_ANDROID_NIGHTLY'
+          targetPath: 'build/nightly'
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: android - publish android artifact
+
+
+
+  # unsigned .ipa for people who sideload with their own Apple ID (Sideloadly, AltStore and the like re-sign it on
+  # install). it has to stay unsigned: Apple's developer agreement doesn't allow handing out builds signed with our
+  # certificates outside the App Store/TestFlight/ad hoc
+  - job: BuildIOS
+    timeoutInMinutes: 120
+    pool:
+      vmImage: 'macos-15'
+
+    steps:
+      - checkout: self
+        fetchDepth: 5
+
+      - bash: |
+          git submodule update --init --recursive --depth 1
+        displayName: ios - submodule init
+
+      # a bundle id of its own, so a sideloaded nightly doesn't replace an App Store install
+      - bash: |
+          set -e
+          cmake -Bbuild-ios -GXcode -DCMAKE_SYSTEM_NAME=iOS -DBESPOKE_NIGHTLY=True \
+              -DBESPOKE_IOS_BUNDLE_ID=com.ryanchallinor.bespokesynth.nightly
+        displayName: ios - configure with cmake
+
+      - bash: |
+          set -e
+          xcodebuild -quiet -project build-ios/BespokeSynth.xcodeproj -scheme BespokeSynth -configuration Release \
+              -destination generic/platform=iOS -derivedDataPath build-ios/DerivedData \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              build
+        displayName: ios - build unsigned
+
+      - bash: |
+          set -e
+          app=build-ios/Source/BespokeSynth_artefacts/Release/BespokeSynth.app
+          if codesign -dv "$app" 2>/dev/null; then
+            echo "BespokeSynth.app is signed, refusing to publish it"
+            exit 1
+          fi
+          mkdir -p build-ios/ipa/Payload build-ios/nightly
+          cp -R "$app" build-ios/ipa/Payload/
+          (cd build-ios/ipa && zip -qry ../nightly/BespokeSynth-iOS-unsigned.ipa Payload)
+          ls -alFh build-ios/nightly
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: ios - package unsigned ipa
+
+      - task: PublishPipelineArtifact@0
+        inputs:
+          artifactName: 'INSTALLER_IOS_NIGHTLY'
+          targetPath: 'build-ios/nightly'
+        condition: ne(variables['Build.Reason'], 'PullRequest')
+        displayName: ios - publish ios artifact
+
+
+
   - job: Release
-    dependsOn: Build
+    dependsOn:
+      - Build
+      - BuildAndroid
+      - BuildIOS
     condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
     pool:
       vmImage: 'macos-14'
@@ -296,6 +470,16 @@ jobs:
 
       - task: DownloadPipelineArtifact@0
         inputs:
+          artifactName: 'INSTALLER_ANDROID_NIGHTLY'
+          targetPath: $(System.DefaultWorkingDirectory)
+
+      - task: DownloadPipelineArtifact@0
+        inputs:
+          artifactName: 'INSTALLER_IOS_NIGHTLY'
+          targetPath: $(System.DefaultWorkingDirectory)
+
+      - task: DownloadPipelineArtifact@0
+        inputs:
           artifactName: 'GIT_INFO'
           targetPath: $(System.DefaultWorkingDirectory)
 
@@ -308,7 +492,7 @@ jobs:
           mkdir -p releases
           ls $(System.DefaultWorkingDirectory)/git_info
           
-          mv *.zip *.dmg *.gz releases
+          mv *.zip *.dmg *.gz *.apk *.ipa releases
           
           cd releases
           for f in *.*; do mv -- "$f" "${f%.*}_${short_hash}_$(date +%F).${f##*.}"; done
