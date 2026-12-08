@@ -249,6 +249,9 @@ public:
          centreWithSize(getWidth(), getHeight());
 #endif
          setVisible(true);
+#if BESPOKE_ANDROID
+         AndroidSupport::MakeFullScreen(*this);
+#endif
       }
 
       void closeButtonPressed() override
