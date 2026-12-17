@@ -413,3 +413,6 @@ scripts/installer_macOS/Bespoke-Mac.dmg
 # android signing keys (the release keystore lives in azure secure files)
 *.jks
 *.keystore
+
+# SyncThing folder
+.stfolder
