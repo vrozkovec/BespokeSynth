@@ -30,6 +30,8 @@
 #include "ModuleSaveData.h"
 #include "IPatchable.h"
 
+#include <array>
+
 class Checkbox;
 class IUIControl;
 class FileStreamIn;
@@ -138,6 +140,8 @@ public:
    void BasePoll(); //calls poll, using this to guarantee base poll is always called
    bool IsWithinRect(const ofRectangle& rect);
    bool IsVisible();
+   bool ShouldCullOffscreen();
+   static bool sCullOffscreen; //set while drawing the main view, where modules and cables that are entirely offscreen can be skipped
    std::vector<IDrawableModule*> GetChildren() const { return mChildren; }
    virtual bool IsResizable() const { return false; }
    virtual bool ShouldSaveSize() const { return IsResizable(); }
@@ -160,7 +164,13 @@ public:
    virtual bool CanBeDeleted() const { return (IsSingleton() ? false : true); }
    virtual bool HasSpecialDelete() const { return false; }
    virtual void DoSpecialDelete() {}
-   void ComputeSliders(int samplesIn);
+   void ComputeSliders(int samplesIn)
+   {
+      if (samplesIn != 0 && ShouldSkipComputeSliders())
+         return; //nothing to compute for the rest of this buffer (see DoComputeSliders())
+      DoComputeSliders(samplesIn);
+   }
+   bool ShouldSkipComputeSliders() const { return mComputeSlidersCacheTime == gTime && mComputeSlidersCacheCount == 0; } //true when ComputeSliders(0) found no sliders to compute this buffer
    void SetOwningContainer(ModuleContainer* container) { mOwningContainer = container; }
    ModuleContainer* GetOwningContainer() const { return mOwningContainer; }
    virtual ModuleContainer* GetContainer() { return nullptr; }
@@ -250,6 +260,7 @@ protected:
 private:
    virtual void PreDrawModuleUnclipped() {}
    virtual void PreDrawModule() {}
+   virtual bool CanCullWhenOffscreen() const { return true; } //override to return false if DrawModule() has side effects needed even while offscreen
    virtual void DrawModule() = 0;
    virtual void DrawModuleUnclipped() {}
    float GetMinimizedWidth();
@@ -262,10 +273,15 @@ private:
    virtual bool ShouldShowReceiveIndicators() const { return true; }
    virtual bool ShouldForceExactDimensions() const { return false; }
    void ForcePosition();
+   void DoComputeSliders(int samplesIn);
 
    std::vector<IUIControl*> mUIControls;
    std::vector<IDrawableModule*> mChildren;
    std::vector<FloatSlider*> mFloatSliders;
+   static constexpr int kComputeSlidersCacheSize = 32;
+   std::array<FloatSlider*, kComputeSlidersCacheSize> mComputeSlidersCache{}; //the sliders in mFloatSliders that need computing, as of the audio thread's first ComputeSliders() call of this buffer
+   int mComputeSlidersCacheCount{ 0 };
+   double mComputeSlidersCacheTime{ -1 }; //the buffer time the cache is valid for, or -1
    std::vector<UIGrid*> mUIGrids;
    static const int mTitleBarHeight = 12;
    std::string mTypeName;

@@ -191,6 +191,23 @@ bool IDrawableModule::IsVisible()
    return IsWithinRect(TheSynth->GetDrawRect());
 }
 
+bool IDrawableModule::sCullOffscreen = false;
+
+bool IDrawableModule::ShouldCullOffscreen()
+{
+   if (!sCullOffscreen || GetParent() != nullptr || mOwningContainer != TheSynth->GetRootContainer() ||
+       !ShouldClipContents() || !CanCullWhenOffscreen())
+      return false;
+
+   //generous margin for things drawn just outside the module, like its highlight glow, beacon and cable sources
+   const float kMargin = 60;
+   float w, h;
+   GetDimensions(w, h);
+   float titleBarHeight = HasTitleBar() ? mTitleBarHeight : 0;
+   ofRectangle rect(mX - kMargin, mY - titleBarHeight - kMargin, w + kMargin * 2, h + titleBarHeight + kMargin * 2);
+   return !rect.intersects(TheSynth->GetDrawRect());
+}
+
 void IDrawableModule::SetTypeName(std::string type, ModuleCategory category)
 {
    mTypeName = type;
@@ -440,6 +457,25 @@ void IDrawableModule::Render()
    else
       mMinimizeAnimation -= ofGetLastFrameTime() * 5;
    mMinimizeAnimation = ofClamp(mMinimizeAnimation, 0, 1);
+
+   if (ShouldCullOffscreen())
+   {
+      if (mPinned)
+         ForcePosition();
+      //a module's cable sources can be placed away from it (for example, shown on a sessionorganizer), so still draw
+      //any that are onscreen
+      ofRectangle sourceDrawRect = TheSynth->GetDrawRect();
+      sourceDrawRect.grow(30);
+      for (auto source : mPatchCableSources)
+      {
+         source->UpdatePosition(false);
+         float sourceX, sourceY;
+         source->GetPosition(sourceX, sourceY, true); //the position it draws at
+         if (!Push2Control::sDrawingPush2Display && sourceDrawRect.contains(sourceX, sourceY))
+            source->DrawSource();
+      }
+      return;
+   }
 
    float w, h;
    GetDimensions(w, h);
@@ -1048,6 +1084,7 @@ void IDrawableModule::RemoveUIControl(IUIControl* control, bool cleanUpReference
    {
       mSliderMutex.lock();
       RemoveFromVector(slider, mFloatSliders, K(fail));
+      mComputeSlidersCacheTime = -1;
       mSliderMutex.unlock();
    }
 }
@@ -1057,11 +1094,40 @@ void IDrawableModule::AddUIGrid(UIGrid* grid)
    mUIGrids.push_back(grid);
 }
 
-void IDrawableModule::ComputeSliders(int samplesIn)
+void IDrawableModule::DoComputeSliders(int samplesIn)
 {
    //mSliderMutex.lock(); TODO(Ryan) mutex acquisition is slow, how can I do this faster?
+
+   //modules often call this for every sample, but usually only a few of their sliders (or none) are modulated or
+   //smoothed. so remember which ones need computing on the audio thread's first call of each buffer, and only visit
+   //those for the rest of the buffer. (Compute() on the others would only re-mark them as computed, which the first
+   //call already did)
+   if (samplesIn != 0 && mComputeSlidersCacheTime == gTime)
+   {
+      for (int i = 0; i < mComputeSlidersCacheCount; ++i)
+         mComputeSlidersCache[i]->Compute(samplesIn);
+      return;
+   }
+
+   bool updateCache = samplesIn == 0 && IsAudioThread();
+   int cacheCount = 0;
+   bool cacheOverflow = false;
    for (int i = 0; i < mFloatSliders.size(); ++i)
+   {
       mFloatSliders[i]->Compute(samplesIn);
+      if (updateCache && mFloatSliders[i]->NeedsCompute())
+      {
+         if (cacheCount < kComputeSlidersCacheSize)
+            mComputeSlidersCache[cacheCount++] = mFloatSliders[i];
+         else
+            cacheOverflow = true;
+      }
+   }
+   if (updateCache)
+   {
+      mComputeSlidersCacheCount = cacheCount;
+      mComputeSlidersCacheTime = cacheOverflow ? -1 : gTime; //with too many to cache, keep visiting all of them
+   }
    //mSliderMutex.unlock();
 }
 

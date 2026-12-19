@@ -32,6 +32,7 @@
 #include "Checkbox.h"
 #include "ClickButton.h"
 #include "Slider.h"
+#include "TextEntry.h"
 #include "ModulationChain.h"
 #include <unordered_map>
 
@@ -58,7 +59,7 @@ private:
    KeyboardDisplay* mOwner{ nullptr };
 };
 
-class KeyboardDisplay : public IDrawableModule, public NoteEffectBase, public IKeyboardFocusListener, public ITouchListener, public IDropdownListener, public IButtonListener, public IFloatSliderListener
+class KeyboardDisplay : public IDrawableModule, public NoteEffectBase, public IKeyboardFocusListener, public ITouchListener, public IDropdownListener, public IButtonListener, public IFloatSliderListener, public ITextEntryListener
 {
    friend class KeyboardDisplayBehaviorPopup;
 
@@ -95,6 +96,7 @@ public:
    void DropdownUpdated(DropdownList* list, int oldVal, double time) override;
    void ButtonClicked(ClickButton* button, double time) override;
    void FloatSliderUpdated(FloatSlider* slider, float oldVal, double time) override {}
+   void TextEntryComplete(TextEntry* entry) override {}
 
    void LoadLayout(const ofxJSONElement& moduleInfo) override;
    void SetUpFromSaveData() override;
@@ -136,17 +138,31 @@ public:
       Janko,
       Accordion,
       FifthsGrid, //chromatic grid, rows go up a fifth
-      TritoneGrid //chromatic grid, rows go up a tritone
+      TritoneGrid, //chromatic grid, rows go up a tritone
+      Gerhard, //flat-topped hexes, semitones up each column
+      GerhardScale,
+      GerhardVertical, //the gerhard layout turned so semitones go across
+      GerhardVerticalScale,
+      Beeboard,
+      BeeboardScale
+   };
+
+   enum class KeyShape
+   {
+      Rect,
+      PointyHex, //a pointy-topped hexagon filling mRect
+      FlatHex //a flat-topped hexagon filling mRect
    };
 
    struct Key
    {
       int mPitch{ 0 }; //can be outside of midi's range, those keys draw empty
       ofRectangle mRect; //the bounds, for hex keys
-      bool mIsHex{ false }; //a pointy-topped hexagon filling mRect
+      KeyShape mShape{ KeyShape::Rect };
       float mVelocityMinY{ 0 }; //for velocity from click height
       float mVelocityMaxY{ 0 };
       bool Contains(float x, float y) const;
+      float GetDistanceFromCenter(float x, float y) const; //0 at the center, 1 at the edge of the shape
    };
 
    struct KeyboardDrawOptions
@@ -156,6 +172,7 @@ public:
       float mHeight{ 100 };
       int mNumOctaves{ 3 };
       int mRootOctave{ 3 };
+      int mPitchOffset{ 0 }; //semitones from the root octave to the first key. scale layouts start on the next scale note from there
       LabelMode mLabelMode{ LabelMode::All };
       ColorMode mColorMode{ ColorMode::BlackWhite };
       bool mEnabled{ true };
@@ -163,6 +180,7 @@ public:
 
    static void DrawKeyboard(int x, int y, const KeyboardDrawOptions& options, std::array<double, 128>* lastOnTimes = nullptr, std::array<double, 128>* lastOffTimes = nullptr);
    static ofRectangle GetKeyboardKeyRect(int pitch, bool& isBlackKey, const KeyboardDrawOptions& options); //for Layout::Keyboard
+   static Key GetHighlight(const Key& key, const KeyboardDrawOptions& options);
    static void GetKeys(const KeyboardDrawOptions& options, std::vector<Key>& keys); //in drawing order, so later keys are on top
 
 private:
@@ -206,14 +224,20 @@ private:
    struct Drag;
    ofVec2f GetDragOffset(const Drag& drag) const; //how far a drag has moved, along the axes that have expression on
    float GetDragBend(const Drag& drag) const; //semitones a drag bends its note by
+   float GetSemitonesPerPixel(const Key& key) const;
+   static float GetModulationRange(const Key& key);
    void DrawDrags();
+   void DrawInputExpression();
+   void DrawDrag(ofVec2f origin, ofVec2f offset, float radius);
+   void OutputNote(NoteMessage note);
 
    static constexpr int kMousePressId = -1; //touch ids are >= 0
    static constexpr float kDragDeadZone = 8; //how far an expression drag goes before it bends or modulates, the size of the cross drawn at its start
 
    static void SetPitchColor(int pitch, const KeyboardDrawOptions& options);
    static void DrawKeyShape(const Key& key);
-   static void GetGridKeys(const KeyboardDrawOptions& options, int columnStep, int rowStep, bool hex, bool inScaleTones, std::vector<Key>& keys);
+   static void GetGridKeys(const KeyboardDrawOptions& options, int columnStep, int rowStep, KeyShape shape, bool inScaleTones, std::vector<Key>& keys);
+   static int GetScaleStartTone(const KeyboardDrawOptions& options, int& rootKey);
    static std::string GetKeyLabel(int pitch, LabelMode mode);
 
    enum class LatchMode
@@ -251,18 +275,21 @@ private:
       Fixed,
       ClickHeight,
       TouchSize,
-      Accelerometer
+      Accelerometer,
+      Center
    };
 
    Layout mLayout{ Layout::Keyboard };
    DropdownList* mLayoutSelector{ nullptr };
    int mRootOctave{ 3 };
    DropdownList* mRootOctaveSelector{ nullptr };
+   int mPitchOffset{ 0 };
+   TextEntry* mPitchOffsetEntry{ nullptr };
    int mNumOctaves{ 2 };
    DropdownList* mNumOctavesSelector{ nullptr };
    DropdownList* mColorModeSelector{ nullptr };
    ClickButton* mBehaviorButton{ nullptr };
-   std::array<IUIControl*, 5> mControls{}; //the row of controls above the keyboard
+   std::array<IUIControl*, 6> mControls{}; //the row of controls above the keyboard
 
    //in the behavior popup
    LatchMode mLatchMode{ LatchMode::Off };
@@ -308,6 +335,7 @@ private:
    Modulations mModulation{ false }; //per voice, for MPE. pitch bends here are from gliding
    Modulations mDragBends{ false }; //pitch bends from dragging, added onto mModulation's
    std::array<int, 128> mPitchVoices{}; //the voice each sounding pitch was sent with, for MPE. -1 for none
+   std::array<ModulationParameters, 128> mInputModulation{}; //the expression of each MPE note coming in, to draw like a drag. no pitch bend chain for none
    int mNextVoice{ 0 };
    std::array<float, kNumVoices> mPressureTargets{};
    float mPressureSmoothing{ 150 }; //ms to glide between pressures, since touch sizes change in coarse steps

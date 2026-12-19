@@ -75,7 +75,8 @@ double gInvSampleRateMs = -999;
 double gBufferSizeMs = -999;
 double gNyquistLimit = -999;
 bool gPrintMidiInput = false;
-double gTime = 1; //using a double here, so I'm going to lose nanosecond accuracy
+double gTime = 1; //global time in milliseconds
+// using a double here, so I'm going to lose nanosecond accuracy
 //if I run for 4 months straight
 //this means I'll lose 44100 hz sample accuracy in 7100 years of
 //continuous uptime
@@ -508,18 +509,19 @@ void AssertIfDenormal(float input)
    assert(input == 0 || input != input || fabsf(input) > std::numeric_limits<float>::min());
 }
 
-float GetInterpolatedSample(double offset, const float* buffer, int bufferSize)
+InterpolationPoint GetInterpolationPoint(double offset, int bufferSize)
 {
    offset = DoubleWrap(offset, bufferSize);
-   int pos = int(offset);
-   int posNext = int(offset + 1) % bufferSize;
+   InterpolationPoint point;
+   point.pos = int(offset);
+   point.posNext = int(offset + 1) % bufferSize;
+   point.a = offset - point.pos;
+   return point;
+}
 
-   float sample = buffer[pos];
-   float nextSample = buffer[posNext];
-   float a = offset - pos;
-   float output = (1 - a) * sample + a * nextSample; //interpolate
-
-   return output;
+float GetInterpolatedSample(double offset, const float* buffer, int bufferSize)
+{
+   return GetInterpolatedSample(buffer, GetInterpolationPoint(offset, bufferSize));
 }
 
 float GetInterpolatedSample(double offset, ChannelBuffer* buffer, int bufferSize, float channelBlend)
@@ -535,8 +537,8 @@ float GetInterpolatedSample(double offset, ChannelBuffer* buffer, int bufferSize
       channelA -= 1;
    int channelB = channelA + 1;
 
-   return (1 - (channelBlend - channelA)) * GetInterpolatedSample(offset, buffer->GetChannel(channelA), bufferSize) +
-          (channelBlend - channelA) * GetInterpolatedSample(offset, buffer->GetChannel(channelB), bufferSize);
+   InterpolationPoint point = GetInterpolationPoint(offset, bufferSize);
+   return BlendSamples(GetInterpolatedSample(buffer->GetChannel(channelA), point), GetInterpolatedSample(buffer->GetChannel(channelB), point), channelBlend - channelA);
 }
 
 void WriteInterpolatedSample(double offset, float* buffer, int bufferSize, float sample)

@@ -89,6 +89,9 @@ void KeyboardDisplay::CreateUIControls()
    DROPDOWN(mRootOctaveSelector, "octave", &mRootOctave, 40);
    mRootOctaveSelector->DrawLabel(true);
    UIBLOCK_SHIFTRIGHT();
+   TEXTENTRY_NUM(mPitchOffsetEntry, "offset", 3, &mPitchOffset, -48, 48);
+   mPitchOffsetEntry->DrawLabel(true);
+   UIBLOCK_SHIFTRIGHT();
    DROPDOWN(mNumOctavesSelector, "range", &mNumOctaves, 30);
    mNumOctavesSelector->DrawLabel(true);
    UIBLOCK_SHIFTRIGHT();
@@ -115,6 +118,7 @@ void KeyboardDisplay::CreateUIControls()
    DROPDOWN(mModWheelSelector, "modwheel", (int*)&mModWheelMode, 60);
    DROPDOWN(mPressureSelector, "pressure", (int*)&mPressureMode, 40);
    ENDUIBLOCK0();
+
    mGlideTimeSlider->SetMode(FloatSlider::kSquare);
 
    mColorModeSelector->AddLabel("none", (int)ColorMode::None);
@@ -136,33 +140,46 @@ void KeyboardDisplay::CreateUIControls()
    mLayoutSelector->AddLabel("harmonic table scale", (int)Layout::HarmonicTableScale);
    mLayoutSelector->AddLabel("janko", (int)Layout::Janko);
    mLayoutSelector->AddLabel("accordion", (int)Layout::Accordion);
+   mLayoutSelector->AddLabel("gerhard", (int)Layout::Gerhard);
+   mLayoutSelector->AddLabel("gerhard scale", (int)Layout::GerhardScale);
+   mLayoutSelector->AddLabel("gerhard vertical", (int)Layout::GerhardVertical);
+   mLayoutSelector->AddLabel("gerhard vertical scale", (int)Layout::GerhardVerticalScale);
+   mLayoutSelector->AddLabel("beeboard", (int)Layout::Beeboard);
+   mLayoutSelector->AddLabel("beeboard scale", (int)Layout::BeeboardScale);
+
    for (int i = 0; i < kMaxOctave; ++i)
       mRootOctaveSelector->AddLabel(NoteName(i * 12, false, true), i);
    for (int i = 1; i <= kMaxOctave; ++i)
       mNumOctavesSelector->AddLabel(ofToString(i), i);
+
    mLatchModeSelector->AddLabel("off", (int)LatchMode::Off);
    mLatchModeSelector->AddLabel("mono", (int)LatchMode::Mono);
    mLatchModeSelector->AddLabel("poly", (int)LatchMode::Poly);
+
    mDragModeSelector->AddLabel("stay", (int)DragMode::Stay);
    mDragModeSelector->AddLabel("horizontal", (int)DragMode::Horizontal);
    mDragModeSelector->AddLabel("all", (int)DragMode::All);
    mDragModeSelector->AddLabel("glide to horizontal", (int)DragMode::GlideToHorizontal);
    mDragModeSelector->AddLabel("glide to all", (int)DragMode::GlideToAll);
+
    mVelocityModeSelector->AddLabel("fixed", (int)VelocityMode::Fixed);
    mVelocityModeSelector->AddLabel("click height", (int)VelocityMode::ClickHeight);
    mVelocityModeSelector->AddLabel("touch size", (int)VelocityMode::TouchSize);
    mVelocityModeSelector->AddLabel("accelerometer", (int)VelocityMode::Accelerometer);
+   mVelocityModeSelector->AddLabel("center", (int)VelocityMode::Center);
+
    for (auto* selector : { mPitchBendSelector, mPressureSelector })
    {
       selector->AddLabel("off", (int)OffOn::Off);
       selector->AddLabel("on", (int)OffOn::On);
    }
+
    mModWheelSelector->AddLabel("off", (int)ModWheelMode::Off);
    mModWheelSelector->AddLabel("up", (int)ModWheelMode::Up);
    mModWheelSelector->AddLabel("down", (int)ModWheelMode::Down);
    mModWheelSelector->AddLabel("bipolar", (int)ModWheelMode::Bipolar);
 
-   mControls = { mLayoutSelector, mRootOctaveSelector, mNumOctavesSelector, mColorModeSelector, mBehaviorButton };
+   mControls = { mLayoutSelector, mRootOctaveSelector, mPitchOffsetEntry, mNumOctavesSelector, mColorModeSelector, mBehaviorButton };
    mBehaviorControls = { mLatchModeSelector, mVelocityModeSelector, mDragModeSelector, mGlideTimeSlider, mPitchBendSelector, mModWheelSelector, mPressureSelector };
    for (auto* control : mBehaviorControls)
    {
@@ -338,6 +355,7 @@ void KeyboardDisplay::DrawModule()
 
    if (IsExpressionDragging() || mPressureMode == OffOn::On)
       DrawDrags();
+   DrawInputExpression();
 }
 
 //drags shape each note's MPE expression, measured from where the note started (or slid onto its key)
@@ -365,45 +383,97 @@ ofVec2f KeyboardDisplay::GetDragOffset(const Drag& drag) const
    return ofVec2f(dx, dy);
 }
 
-//a cross where each press started, and a circle where its expression is now, joined by a line. the circle grows with pressure
+namespace
+{
+   const float kPressureRadiusMin = 4;
+   const float kPressureRadiusMax = 20;
+   const float kPressureFingerAddition = 20; // how much to add when the pressure is the result of a finger touching
+
+   float GetPressureRadius(float pressure)
+   {
+      return ofLerp(kPressureRadiusMin, kPressureRadiusMax, ofClamp(pressure, 0, 1));
+   }
+}
+
+//a cross where each press started, and a circle where its expression is now. the circle grows with pressure
 void KeyboardDisplay::DrawDrags()
+{
+   for (const auto& entry : mDrags)
+   {
+      const Drag& drag = entry.second;
+      float radius = kPressureRadiusMin;
+      auto held = mHeldPitches.find(entry.first);
+      if (mPressureMode == OffOn::On && held != mHeldPitches.end() && held->second != -1 && mPitchVoices[held->second] != -1)
+         radius = GetPressureRadius(mModulation.GetPressure(mPitchVoices[held->second])->GetIndividualValue(0));
+      if (entry.first != kMousePressId) //a finger, which covers more than a mouse pointer
+         radius += kPressureFingerAddition;
+      DrawDrag(drag.mOrigin, GetDragOffset(drag), radius);
+   }
+}
+
+//MPE notes coming in draw like drags from the center of their key's highlight: pitch bend across the keys, modwheel up from it, pressure as the circle's size
+void KeyboardDisplay::DrawInputExpression()
+{
+   if (std::none_of(mInputModulation.begin(), mInputModulation.end(), [](const ModulationParameters& modulation)
+                    {
+                       return modulation.pitchBend != nullptr;
+                    }))
+      return;
+
+   GetKeys(mDrawOptions, mKeys);
+
+   //many layouts repeat pitches, so show each on the key closest to the keyboard's center
+   ofVec2f center(mDrawOptions.mWidth * .5f, mDrawOptions.mHeight * .5f);
+   std::array<const Key*, 128> closestKeys{};
+   for (const auto& key : mKeys)
+   {
+      if (key.mPitch < 0 || key.mPitch >= 128 || mInputModulation[key.mPitch].pitchBend == nullptr)
+         continue;
+      const Key*& closest = closestKeys[key.mPitch];
+      if (closest == nullptr || key.mRect.getCenter().distanceSquared(center) < closest->mRect.getCenter().distanceSquared(center))
+         closest = &key;
+   }
+
+   float keyboardY = GetKeyboardYOffset();
+   for (const Key* closest : closestKeys)
+   {
+      if (closest == nullptr)
+         continue;
+      const Key& key = *closest;
+      const ModulationParameters& modulation = mInputModulation[key.mPitch];
+
+      ofVec2f origin = GetHighlight(key, mDrawOptions).mRect.getCenter() + ofVec2f(0, keyboardY);
+      ofVec2f offset(modulation.pitchBend->GetValue(0) / GetSemitonesPerPixel(key), 0);
+      if (modulation.modWheel != nullptr)
+         offset.y = -modulation.modWheel->GetValue(0) * GetModulationRange(key); //up, like a drag in the "up" modwheel mode
+      float radius = kPressureRadiusMin;
+      if (modulation.pressure != nullptr)
+         radius = GetPressureRadius(modulation.pressure->GetValue(0));
+      DrawDrag(origin, offset, radius);
+   }
+}
+
+//a cross at the origin, and a circle at the offset from it, joined by a line
+void KeyboardDisplay::DrawDrag(ofVec2f origin, ofVec2f offset, float radius)
 {
    ofPushStyle();
    ofNoFill();
    ofSetLineWidth(1.5f);
    ofSetColor(255, 255, 255, 200);
-
-   const float kNonPressureCircleRadius = 14;
-   const float kPressureRadiusMin = 22;
-   const float kPressureRadiusMax = 38;
-
-   for (const auto& entry : mDrags)
+   ofVec2f circle = origin + offset;
+   ofLine(origin.x - kDragDeadZone, origin.y, origin.x + kDragDeadZone, origin.y);
+   ofLine(origin.x, origin.y - kDragDeadZone, origin.x, origin.y + kDragDeadZone);
+   ofPushStyle();
+   ofSetColor(255, 255, 255, 80);
+   ofFill();
+   ofCircle(circle.x, circle.y, radius);
+   ofPopStyle();
+   ofCircle(circle.x, circle.y, radius);
+   float distance = sqrtf(offset.lengthSquared());
+   if (distance > radius) //stop at the circle's edge
    {
-      const Drag& drag = entry.second;
-      float radius = kNonPressureCircleRadius;
-      auto held = mHeldPitches.find(entry.first);
-      if (TouchSensing::IsPressureSupported() && mPressureMode == OffOn::On &&
-          held != mHeldPitches.end() && held->second != -1 && mPitchVoices[held->second] != -1)
-      {
-         radius = ofLerp(kPressureRadiusMin, kPressureRadiusMax, mModulation.GetPressure(mPitchVoices[held->second])->GetIndividualValue(0));
-      }
-
-      ofVec2f offset = GetDragOffset(drag);
-      ofVec2f circle(drag.mOrigin.x + offset.x, drag.mOrigin.y + offset.y);
-      ofLine(drag.mOrigin.x - kDragDeadZone, drag.mOrigin.y, drag.mOrigin.x + kDragDeadZone, drag.mOrigin.y);
-      ofLine(drag.mOrigin.x, drag.mOrigin.y - kDragDeadZone, drag.mOrigin.x, drag.mOrigin.y + kDragDeadZone);
-      ofPushStyle();
-      ofSetColor(255, 255, 255, 80);
-      ofFill();
-      ofCircle(circle.x, circle.y, radius);
-      ofPopStyle();
-      ofCircle(circle.x, circle.y, radius);
-      float distance = sqrtf(offset.x * offset.x + offset.y * offset.y);
-      if (distance > radius) //stop at the circle's edge
-      {
-         float toEdge = 1 - radius / distance;
-         ofLine(drag.mOrigin.x, drag.mOrigin.y, drag.mOrigin.x + offset.x * toEdge, drag.mOrigin.y + offset.y * toEdge);
-      }
+      float toEdge = 1 - radius / distance;
+      ofLine(origin, origin + offset * toEdge);
    }
    ofPopStyle();
 }
@@ -478,7 +548,7 @@ void KeyboardDisplay::SendKeyNote(double time, int pitch, int velocity, int pres
    ModulationParameters modulation;
    if (voiceIdx != -1)
       modulation = ModulationParameters(mModulation.GetPitchBend(voiceIdx), mModulation.GetModWheel(voiceIdx), mModulation.GetPressure(voiceIdx), 0);
-   PlayNote(NoteMessage(time, pitch, velocity, voiceIdx, modulation));
+   OutputNote(NoteMessage(time, pitch, velocity, voiceIdx, modulation));
 }
 
 void KeyboardDisplay::UpdateDrawOptions()
@@ -488,12 +558,27 @@ void KeyboardDisplay::UpdateDrawOptions()
    mDrawOptions.mHeight = mHeight - GetKeyboardYOffset();
    mDrawOptions.mNumOctaves = mNumOctaves;
    mDrawOptions.mRootOctave = mRootOctave;
+   mDrawOptions.mPitchOffset = mPitchOffset;
    mDrawOptions.mLabelMode = mLabelMode;
    mDrawOptions.mColorMode = mColorMode;
    mDrawOptions.mEnabled = IsEnabled();
 }
 
+//notes coming in from other modules. MPE ones show their expression like drags
 void KeyboardDisplay::PlayNote(NoteMessage note)
+{
+   if (note.pitch >= 0 && note.pitch < 128)
+   {
+      if (note.velocity > 0 && note.voiceIdx != -1 && note.modulation.pitchBend != nullptr)
+         mInputModulation[note.pitch] = note.modulation;
+      else
+         mInputModulation[note.pitch] = ModulationParameters();
+   }
+   OutputNote(note);
+}
+
+//sends a note on, and lights its key
+void KeyboardDisplay::OutputNote(NoteMessage note)
 {
    PlayNoteOutput(note);
 
@@ -558,6 +643,8 @@ int KeyboardDisplay::GetPitchAt(float x, float y, int& velocity)
    velocity = int(kVelocityNormal * 127);
    if (mVelocityMode == VelocityMode::ClickHeight)
       velocity = (int)ofMap(keyboardY, key->mVelocityMinY, key->mVelocityMaxY, 20, 127, K(clamp));
+   if (mVelocityMode == VelocityMode::Center)
+      velocity = (int)ofMap(key->GetDistanceFromCenter(x, keyboardY), 0, 1, 127, 20, K(clamp));
    return key->mPitch;
 }
 
@@ -704,14 +791,26 @@ void KeyboardDisplay::StartDrag(int pressId, float x, float y)
    Drag drag;
    drag.mOrigin.set(x, y);
    drag.mPosition.set(x, y);
-   drag.mModulationRange = std::max(key->mRect.height, 40.0f);
+   drag.mModulationRange = GetModulationRange(*key);
+   drag.mSemitonesPerPixel = GetSemitonesPerPixel(*key);
+   mDrags[pressId] = drag;
+}
 
-   //bend by the average pitch change across this key's row, so a drag lands on about the pitch of the key under it
-   float minX = key->mRect.getCenter().x, maxX = minX;
-   int minPitch = key->mPitch, maxPitch = minPitch;
+//static
+//how far to drag for full modulation
+float KeyboardDisplay::GetModulationRange(const Key& key)
+{
+   return std::max(key.mRect.height, 40.0f);
+}
+
+//the average pitch change across this key's row, so a drag lands on about the pitch of the key under it. mKeys must be current
+float KeyboardDisplay::GetSemitonesPerPixel(const Key& key) const
+{
+   float minX = key.mRect.getCenter().x, maxX = minX;
+   int minPitch = key.mPitch, maxPitch = minPitch;
    for (const auto& other : mKeys)
    {
-      if (std::abs(other.mRect.y - key->mRect.y) > 1)
+      if (std::abs(other.mRect.y - key.mRect.y) > 1)
          continue;
       float otherX = other.mRect.getCenter().x;
       if (otherX < minX)
@@ -726,10 +825,8 @@ void KeyboardDisplay::StartDrag(int pressId, float x, float y)
       }
    }
    if (maxX - minX > 1 && maxPitch > minPitch)
-      drag.mSemitonesPerPixel = (maxPitch - minPitch) / (maxX - minX);
-   else
-      drag.mSemitonesPerPixel = 1 / std::max(key->mRect.width, 1.0f);
-   mDrags[pressId] = drag;
+      return (maxPitch - minPitch) / (maxX - minX);
+   return 1 / std::max(key.mRect.width, 1.0f);
 }
 
 //dragging a press can move its note to another key, and shape the note's pitch bend and modulation
@@ -944,6 +1041,24 @@ void KeyboardDisplay::TouchReleased(int touchId)
 }
 
 //static
+//the shape lit up on a sounding key
+KeyboardDisplay::Key KeyboardDisplay::GetHighlight(const Key& key, const KeyboardDrawOptions& options)
+{
+   Key highlight = key;
+   if (options.mLayout == Layout::Keyboard) //the bottom third
+   {
+      highlight.mRect.height /= 3;
+      highlight.mRect.y += highlight.mRect.height * 2;
+   }
+   else //a smaller shape in the middle
+   {
+      const float kMargin = .1f;
+      highlight.mRect = ofRectangle(key.mRect.x + key.mRect.width * kMargin, key.mRect.y + key.mRect.height * kMargin, key.mRect.width * (1 - kMargin * 2), key.mRect.height * (1 - kMargin * 2));
+   }
+   return highlight;
+}
+
+//static
 void KeyboardDisplay::SetPitchColor(int pitch, const KeyboardDrawOptions& options)
 {
    if (options.mColorMode == ColorMode::Scale)
@@ -975,14 +1090,26 @@ void KeyboardDisplay::SetPitchColor(int pitch, const KeyboardDrawOptions& option
 //static
 void KeyboardDisplay::DrawKeyShape(const Key& key)
 {
-   if (!key.mIsHex)
+   const ofRectangle& r = key.mRect;
+   if (key.mShape == KeyShape::Rect)
    {
-      ofRect(key.mRect);
+      ofRect(r);
       return;
    }
 
-   const ofRectangle& r = key.mRect;
    ofBeginShape();
+   if (key.mShape == KeyShape::FlatHex)
+   {
+      ofVertex(r.x + r.width / 4, r.y);
+      ofVertex(r.x + r.width * 3 / 4, r.y);
+      ofVertex(r.getMaxX(), r.y + r.height / 2);
+      ofVertex(r.x + r.width * 3 / 4, r.getMaxY());
+      ofVertex(r.x + r.width / 4, r.getMaxY());
+      ofVertex(r.x, r.y + r.height / 2);
+      ofVertex(r.x + r.width / 4, r.y);
+      ofEndShape();
+      return;
+   }
    ofVertex(r.x + r.width / 2, r.y);
    ofVertex(r.getMaxX(), r.y + r.height / 4);
    ofVertex(r.getMaxX(), r.y + r.height * 3 / 4);
@@ -1027,7 +1154,7 @@ void KeyboardDisplay::DrawKeyboard(int x, int y, const KeyboardDrawOptions& opti
          if (label.empty())
             continue;
 
-         float maxWidth = key.mRect.width - (key.mIsHex ? 4 : 2);
+         float maxWidth = key.mRect.width - (key.mShape != KeyShape::Rect ? 4 : 2);
          float size = 12;
          float width = GetStringWidth(label, size);
          if (width > maxWidth) //shrink to fit narrow keys
@@ -1049,7 +1176,7 @@ void KeyboardDisplay::DrawKeyboard(int x, int y, const KeyboardDrawOptions& opti
             else
                ofSetColor(108, 37, 62, 255);
          }
-         float textY = key.mIsHex ? key.mRect.getCenter().y + size / 3 : key.mRect.getMaxY() - 8;
+         float textY = key.mShape != KeyShape::Rect ? key.mRect.getCenter().y + size / 3 : key.mRect.getMaxY() - 8;
          DrawTextNormal(label, key.mRect.x + (key.mRect.width - width) / 2, textY, size);
       }
    }
@@ -1069,18 +1196,7 @@ void KeyboardDisplay::DrawKeyboard(int x, int y, const KeyboardDrawOptions& opti
          if (gTime >= _lastOnTimes[pitch] && (gTime <= _lastOffTimes[pitch] || _lastOffTimes[pitch] < _lastOnTimes[pitch]))
          {
             ofSetColor(255, 255, 255, ofLerp(255, 150, ofClamp((gTime - _lastOnTimes[pitch]) / 150.0f, 0, 1)));
-            Key highlight = key;
-            if (options.mLayout == Layout::Keyboard) //highlight the bottom third
-            {
-               highlight.mRect.height /= 3;
-               highlight.mRect.y += highlight.mRect.height * 2;
-            }
-            else //highlight a smaller shape in the middle
-            {
-               const float kMargin = .1f;
-               highlight.mRect = ofRectangle(key.mRect.x + key.mRect.width * kMargin, key.mRect.y + key.mRect.height * kMargin, key.mRect.width * (1 - kMargin * 2), key.mRect.height * (1 - kMargin * 2));
-            }
-            DrawKeyShape(highlight);
+            DrawKeyShape(GetHighlight(key, options));
          }
       }
    }
@@ -1094,13 +1210,28 @@ bool KeyboardDisplay::Key::Contains(float x, float y) const
 {
    if (!mRect.contains(x, y))
       return false;
-   if (!mIsHex)
+   if (mShape == KeyShape::Rect)
       return true;
 
-   //below the slanted top and bottom edges
    float dx = fabsf(x - mRect.getCenter().x);
    float dy = fabsf(y - mRect.getCenter().y);
+   if (mShape == KeyShape::FlatHex) //inside the slanted left and right edges
+      return dx <= mRect.width / 2 - dy * mRect.width / (2 * mRect.height);
+   //below the slanted top and bottom edges
    return dy <= mRect.height / 2 - dx * mRect.height / (2 * mRect.width);
+}
+
+float KeyboardDisplay::Key::GetDistanceFromCenter(float x, float y) const
+{
+   float dx = fabsf(x - mRect.getCenter().x) * 2 / std::max(mRect.width, 1.0f); //1 at the left and right edges of the rect
+   float dy = fabsf(y - mRect.getCenter().y) * 2 / std::max(mRect.height, 1.0f);
+   switch (mShape)
+   {
+      case KeyShape::Rect: return std::max(dx, dy);
+      case KeyShape::PointyHex: return std::max(dx, dy + dx / 2); //the slanted edges go from halfway up the sides to the top and bottom points
+      case KeyShape::FlatHex: return std::max(dy, dx + dy / 2);
+   }
+   return 0;
 }
 
 //static
@@ -1108,14 +1239,14 @@ void KeyboardDisplay::GetKeys(const KeyboardDrawOptions& options, std::vector<Ke
 {
    keys.clear();
    int pitchesPerOctave = TheScale->GetPitchesPerOctave();
-   int rootKey = pitchesPerOctave * options.mRootOctave;
+   int rootKey = pitchesPerOctave * options.mRootOctave + options.mPitchOffset;
    int numTones = MAX(1, TheScale->NumTonesInScale());
    float width = options.mWidth;
    float height = options.mHeight;
 
    auto addRectKey = [&keys](int pitch, ofRectangle rect)
    {
-      keys.push_back({ pitch, rect, false, rect.y, rect.y + rect.height * .9f });
+      keys.push_back({ pitch, rect, KeyShape::Rect, rect.y, rect.y + rect.height * .9f });
    };
 
    switch (options.mLayout)
@@ -1132,9 +1263,9 @@ void KeyboardDisplay::GetKeys(const KeyboardDrawOptions& options, std::vector<Ke
                if (isBlackKey != (pass == 1))
                   continue;
                if (isBlackKey) //the parts of the keys that can be clicked
-                  keys.push_back({ rootKey + i, rect, false, 0, height / 2 * .9f });
+                  keys.push_back({ rootKey + i, rect, KeyShape::Rect, 0, height / 2 * .9f });
                else
-                  keys.push_back({ rootKey + i, rect, false, height / 2, height * .9f });
+                  keys.push_back({ rootKey + i, rect, KeyShape::Rect, height / 2, height * .9f });
             }
          }
          break;
@@ -1149,50 +1280,84 @@ void KeyboardDisplay::GetKeys(const KeyboardDrawOptions& options, std::vector<Ke
       }
       case Layout::Scale:
       {
+         int startTone = GetScaleStartTone(options, rootKey);
          int numKeys = numTones * options.mNumOctaves + 1;
          float keyWidth = width / numKeys;
          for (int i = 0; i < numKeys; ++i)
-            addRectKey(TheScale->GetPitchFromTone(i) + rootKey, ofRectangle(i * keyWidth, 0, keyWidth, height));
+            addRectKey(TheScale->GetPitchFromTone(startTone + i) + rootKey, ofRectangle(i * keyWidth, 0, keyWidth, height));
          break;
       }
       case Layout::ScaleGrid:
       {
+         int startTone = GetScaleStartTone(options, rootKey);
          float keyWidth = width / numTones;
          float keyHeight = height / options.mNumOctaves;
          for (int row = 0; row < options.mNumOctaves; ++row)
          {
             for (int col = 0; col < numTones; ++col)
-               addRectKey(TheScale->GetPitchFromTone(row * numTones + col) + rootKey, ofRectangle(col * keyWidth, height - (row + 1) * keyHeight, keyWidth, keyHeight));
+               addRectKey(TheScale->GetPitchFromTone(startTone + row * numTones + col) + rootKey, ofRectangle(col * keyWidth, height - (row + 1) * keyHeight, keyWidth, keyHeight));
          }
          break;
       }
-      case Layout::FourthsGrid: GetGridKeys(options, 1, 5, false, false, keys); break;
-      case Layout::FourthsScaleGrid: GetGridKeys(options, 1, 3, false, true, keys); break;
-      case Layout::FifthsGrid: GetGridKeys(options, 1, 7, false, false, keys); break;
-      case Layout::TritoneGrid: GetGridKeys(options, 1, 6, false, false, keys); break;
+      case Layout::FourthsGrid: GetGridKeys(options, 1, 5, KeyShape::Rect, false, keys); break;
+      case Layout::FourthsScaleGrid: GetGridKeys(options, 1, 3, KeyShape::Rect, true, keys); break;
+      case Layout::FifthsGrid: GetGridKeys(options, 1, 7, KeyShape::Rect, false, keys); break;
+      case Layout::TritoneGrid: GetGridKeys(options, 1, 6, KeyShape::Rect, false, keys); break;
       case Layout::Harpejji:
-         GetGridKeys(options, 2, 1, false, false, keys);
+         GetGridKeys(options, 2, 1, KeyShape::Rect, false, keys);
          break; //each column is a string
+
       //for the hex layouts, the row step is up and to the right
-      case Layout::WickiHayden: GetGridKeys(options, 2, 7, true, false, keys); break; //up and to the left is a fourth
-      case Layout::WickiHaydenScale: GetGridKeys(options, 1, 4, true, true, keys); break; //steps across, fifths up and to the right, fourths up and to the left
-      case Layout::HarmonicTable: GetGridKeys(options, 4, 7, true, false, keys); break; //major thirds across, up and to the left is a minor third, so each triangle of keys is a triad
-      case Layout::HarmonicTableScale: GetGridKeys(options, 2, 5, true, true, keys); break; //thirds across, sixths up and to the right, fourths up and to the left. each triangle is a triad in the scale, inverted. (thirds and fifths would only ever reach every other scale step)
-      case Layout::Janko: GetGridKeys(options, 2, 1, true, false, keys); break; //rows of whole tones, the rows in between are a half step up
-      case Layout::Accordion: GetGridKeys(options, 3, 1, true, false, keys); break; //c-system button accordion
+      case Layout::WickiHayden: GetGridKeys(options, 2, 7, KeyShape::PointyHex, false, keys); break; //up and to the left is a fourth
+      case Layout::WickiHaydenScale: GetGridKeys(options, 1, 4, KeyShape::PointyHex, true, keys); break; //steps across, fifths up and to the right, fourths up and to the left
+      case Layout::HarmonicTable: GetGridKeys(options, 4, 7, KeyShape::PointyHex, false, keys); break; //major thirds across, up and to the left is a minor third, so each triangle of keys is a triad
+      case Layout::HarmonicTableScale: GetGridKeys(options, 2, 5, KeyShape::PointyHex, true, keys); break; //thirds across, sixths up and to the right, fourths up and to the left. each triangle is a triad in the scale, inverted. (thirds and fifths would only ever reach every other scale step)
+      case Layout::Janko: GetGridKeys(options, 2, 1, KeyShape::PointyHex, false, keys); break; //rows of whole tones, the rows in between are a half step up
+      case Layout::Accordion: GetGridKeys(options, 3, 1, KeyShape::PointyHex, false, keys); break; //c-system button accordion
+      case Layout::GerhardVertical: GetGridKeys(options, 1, 4, KeyShape::PointyHex, false, keys); break; //semitones across, major thirds up and to the right, minor thirds up and to the left
+      case Layout::GerhardVerticalScale: GetGridKeys(options, 1, 3, KeyShape::PointyHex, true, keys); break; //steps across, fourths up and to the right, thirds up and to the left
+      case Layout::Beeboard: GetGridKeys(options, 5, 2, KeyShape::PointyHex, false, keys); break; //perfect fourths across, whole tones up and to the right
+      case Layout::BeeboardScale:
+         GetGridKeys(options, 3, 1, KeyShape::PointyHex, true, keys);
+         break; //fourths across, steps up and to the right
+
+      //for the flat hex layouts, the column step is up and the row step is up and to the right
+      case Layout::Gerhard: GetGridKeys(options, 1, 4, KeyShape::FlatHex, false, keys); break; //semitones up, major thirds up and to the right, minor thirds down and to the right, fifths across
+      case Layout::GerhardScale: GetGridKeys(options, 1, 3, KeyShape::FlatHex, true, keys); break; //steps up, fourths up and to the right, thirds down and to the right, sixths across. each up-then-down zigzag is a triad in the scale, inverted
    }
+}
+
+//the scale layouts only have keys for notes in the scale, so they start on the first scale note at or above the offset
+//returns the tone to start from, and sets rootKey to the octave it's relative to
+//static
+int KeyboardDisplay::GetScaleStartTone(const KeyboardDrawOptions& options, int& rootKey)
+{
+   int pitchesPerOctave = TheScale->GetPitchesPerOctave();
+   int numTones = MAX(1, TheScale->NumTonesInScale());
+   int offsetOctaves = (int)floorf(options.mPitchOffset / (float)pitchesPerOctave);
+   int offsetInOctave = options.mPitchOffset - offsetOctaves * pitchesPerOctave;
+   rootKey = pitchesPerOctave * (options.mRootOctave + offsetOctaves);
+
+   int startTone = 0;
+   while (startTone < numTones && TheScale->GetPitchFromTone(startTone) - TheScale->GetPitchFromTone(0) < offsetInOctave)
+      ++startTone;
+   return startTone;
 }
 
 //a grid where each column steps up by columnStep and each row by rowStep (in semitones, or scale tones)
 //picks the number of rows that gets the keys' range closest to the number of octaves, keeping keys roughly square
+//flat hexes are the pointy hex grid mirrored across its diagonal: its columns run up, and its rows run to the right
 //static
-void KeyboardDisplay::GetGridKeys(const KeyboardDrawOptions& options, int columnStep, int rowStep, bool hex, bool inScaleTones, std::vector<Key>& keys)
+void KeyboardDisplay::GetGridKeys(const KeyboardDrawOptions& options, int columnStep, int rowStep, KeyShape shape, bool inScaleTones, std::vector<Key>& keys)
 {
    int pitchesPerOctave = TheScale->GetPitchesPerOctave();
-   int rootKey = pitchesPerOctave * options.mRootOctave;
+   int rootKey = pitchesPerOctave * options.mRootOctave + options.mPitchOffset;
+   int startTone = inScaleTones ? GetScaleStartTone(options, rootKey) : 0;
    int numTones = MAX(1, TheScale->NumTonesInScale());
-   float width = options.mWidth;
-   float height = options.mHeight;
+   bool hex = shape != KeyShape::Rect;
+   bool flat = shape == KeyShape::FlatHex;
+   float width = flat ? options.mHeight : options.mWidth; //laid out as pointy hexes, then mirrored
+   float height = flat ? options.mWidth : options.mHeight;
 
    auto getStep = [&](int col, int row)
    {
@@ -1216,6 +1381,7 @@ void KeyboardDisplay::GetGridKeys(const KeyboardDrawOptions& options, int column
    int minRows = (hex && getKeyHeight(2) >= 12) ? 2 : 1; //a single row of hexes loses what makes them useful
    int numRows = minRows;
    int bestRangeError = INT_MAX;
+   bool bestIsSingleColumn = true;
    for (int rows = minRows; rows <= 32 && getKeyHeight(rows) >= 12; ++rows)
    {
       int numColumns = getNumColumns(rows);
@@ -1231,9 +1397,11 @@ void KeyboardDisplay::GetGridKeys(const KeyboardDrawOptions& options, int column
          }
       }
       int rangeError = abs(maxStep - minStep - targetRange);
-      if (rangeError < bestRangeError) //ties go to fewer, bigger keys
+      bool singleColumn = hex && numColumns < 2; //a single column of hexes is just a zigzag of the row steps, avoid it if anything else fits
+      if ((bestIsSingleColumn && !singleColumn) || (singleColumn == bestIsSingleColumn && rangeError < bestRangeError)) //ties go to fewer, bigger keys
       {
          bestRangeError = rangeError;
+         bestIsSingleColumn = singleColumn;
          numRows = rows;
       }
    }
@@ -1250,9 +1418,11 @@ void KeyboardDisplay::GetGridKeys(const KeyboardDrawOptions& options, int column
       for (int col = 0; col < numColumns; ++col)
       {
          int step = getStep(col, row);
-         int pitch = inScaleTones ? TheScale->GetPitchFromTone(step) + rootKey : step + rootKey;
+         int pitch = inScaleTones ? TheScale->GetPitchFromTone(startTone + step) + rootKey : step + rootKey;
          ofRectangle rect(rowX + col * keyWidth, rowY, keyWidth, keyHeight);
-         keys.push_back({ pitch, rect, hex, rect.y, rect.y + rect.height * .9f });
+         if (flat) //mirror: distance from the left becomes distance from the bottom, distance from the bottom becomes distance from the left
+            rect.set(height - rect.getMaxY(), width - rect.getMaxX(), rect.height, rect.width);
+         keys.push_back({ pitch, rect, shape, rect.y, rect.y + rect.height * .9f });
       }
    }
 }
@@ -1277,27 +1447,29 @@ std::string KeyboardDisplay::GetKeyLabel(int pitch, LabelMode mode)
 //static
 ofRectangle KeyboardDisplay::GetKeyboardKeyRect(int pitch, bool& isBlackKey, const KeyboardDrawOptions& options)
 {
-   float extraKeyWidth = options.mWidth / (options.mNumOctaves * 7 + 1);
-   float octaveWidth = (options.mWidth - extraKeyWidth) / options.mNumOctaves;
-   int rootKey = TheScale->GetPitchesPerOctave() * options.mRootOctave;
+   const float kBlackKeyWidth = .8f;
 
-   pitch -= rootKey;
-
-   float offset = pitch / TheScale->GetPitchesPerOctave() * (octaveWidth);
-   pitch %= 12;
-
-   if ((pitch <= 4 && pitch % 2 == 0) || (pitch >= 5 && pitch % 2 == 1)) //white key
+   //where a key sits, in white key widths from the C of the root octave. the pitch is relative to that C
+   auto getKeyX = [](int relativePitch, bool& isBlack)
    {
-      int whiteKey = (pitch + 1) / 2;
-      isBlackKey = false;
-      return ofRectangle(offset + whiteKey * octaveWidth / 7, 0, octaveWidth / 7, options.mHeight);
-   }
-   else //black key
-   {
-      int blackKey = pitch / 2;
-      isBlackKey = true;
-      return ofRectangle(offset + blackKey * octaveWidth / 7 + octaveWidth / 16 + octaveWidth / 7 * .1f, 0, octaveWidth / 7 * .8f, options.mHeight * .6f);
-   }
+      int pitchesPerOctave = TheScale->GetPitchesPerOctave();
+      int octave = (int)floorf(relativePitch / (float)pitchesPerOctave);
+      int key = ((relativePitch % 12) + 12) % 12;
+      isBlack = IsBlackKey(key);
+      if (isBlack)
+         return octave * 7 + key / 2 + 7 / 16.0f + .1f;
+      return octave * 7 + (key + 1) / 2 + 0.0f;
+   };
+
+   //stretch the keys to fill the width, from the left of the first key to the right of the last
+   bool isFirstKeyBlack;
+   float startX = getKeyX(options.mPitchOffset, isFirstKeyBlack);
+   float whiteKeyWidth = options.mWidth / (options.mNumOctaves * 7 + (isFirstKeyBlack ? kBlackKeyWidth : 1));
+
+   float x = (getKeyX(pitch - TheScale->GetPitchesPerOctave() * options.mRootOctave, isBlackKey) - startX) * whiteKeyWidth;
+   if (isBlackKey)
+      return ofRectangle(x, 0, whiteKeyWidth * kBlackKeyWidth, options.mHeight * .6f);
+   return ofRectangle(x, 0, whiteKeyWidth, options.mHeight);
 }
 
 bool KeyboardDisplay::ShouldConsumeKey(int key)
@@ -1331,7 +1503,7 @@ void KeyboardDisplay::OnKeyPressed(int key, bool isRepeat)
       {
          int pitch = res.mPitch + mRootOctave * 12;
          mKeyPressRegister[key] = pitch;
-         PlayNote(NoteMessage(NextBufferTime(false), pitch, 127));
+         OutputNote(NoteMessage(NextBufferTime(false), pitch, 127));
       }
    }
 }
@@ -1348,7 +1520,7 @@ void KeyboardDisplay::KeyReleased(int key)
 
       mKeyPressRegister.erase(key);
       if (pitch != -1)
-         PlayNote(NoteMessage(NextBufferTime(false), pitch, 0));
+         OutputNote(NoteMessage(NextBufferTime(false), pitch, 0));
    }
 }
 
@@ -1367,6 +1539,7 @@ void KeyboardDisplay::CheckboxUpdated(Checkbox* checkbox, double time)
          mGlidePitches.clear();
          mLatchedPitches.fill(false);
          mPitchVoices.fill(-1);
+         mInputModulation.fill(ModulationParameters());
          for (int i = 0; i < 128; ++i)
          {
             mLastOnTime[i] = 0;
